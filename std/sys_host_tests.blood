@@ -1742,7 +1742,8 @@ priv layer TtyTestRawErrStdio: std.sys.Stdio, RawErrFdControl {
     fn write_err_bytes_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
         if !(std.os.target() is .Linux) { fail std.sys.io_of(std.os.ENOSYS, "<stderr>") }
         let fd: i32 = std.sync.Shared.with_mutex<RawErrFdState, i32>(state, |mut st: RawErrFdState| -> i32 { st.fd })
-        linux_write_fd_no_sigpipe(fd, "<stderr>", bytes)?
+        let written: u64 = 0
+        linux_write_fd_no_sigpipe(fd, "<stderr>", bytes, mut written)?
     }
     fn eprintln(_s: str) { () }
     fn is_tty(_fd: i32) -> bool { true }
@@ -2198,7 +2199,9 @@ priv fn child_check_system_stdio_broken_pipe(output: StdioOutput) -> i32 {
             let e_ok = match output {
                 .Stdout => {
                     let raw: [u8; 4] = [0xFF, 0x00, 0xFE, 0x0A]
-                    expect_broken_pipe(.Stdout, raw)
+                    let written: u64 = 0
+                    let result = try std.sys.Stdio.write_out_no_sigpipe_progress(raw, mut written)
+                    result is .Err(std.sys.IoError { kind: .BrokenPipe, path }) && path == "<stdout>" && written == 0
                 },
                 .Stderr => try {
                     tty_write_err_no_sigpipe(b"y")?

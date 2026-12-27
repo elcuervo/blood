@@ -232,6 +232,13 @@ pub shareable service std.sys.Stdio default std.sys.SystemStdio {
     fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
         std.sys.Stdio.write_out(bytes)?
     }
+    /// Receives a zero cursor and records the stdout prefix accepted without SIGPIPE, even on
+    /// failure. SystemStdio reports actual progress; inherited default bodies can report only a
+    /// successful whole write and delegate to write_out_no_sigpipe.
+    fn write_out_no_sigpipe_progress(bytes: [u8], mut written: u64) fails { std.sys.IoError } {
+        std.sys.Stdio.write_out_no_sigpipe(bytes)?
+        written = bytes.len()
+    }
     /// Writes all of `bytes` to standard error without letting a closed stderr pipe kill the
     /// process via `SIGPIPE` when `SIGPIPE` is at `SIG_DFL` (Blood's startup default).
     ///
@@ -310,7 +317,7 @@ priv fn sys_write_err_bytes(bytes: [u8]) fails { std.sys.IoError } {
     write_stdio(.Stderr, bytes, mut written)?
 }
 
-priv fn write_stdio_no_sigpipe(output: StdioOutput, bytes: [u8]) fails { std.sys.IoError } {
+priv fn write_stdio_no_sigpipe(output: StdioOutput, bytes: [u8], mut written: u64) fails { std.sys.IoError } requires written == 0 {
     if bytes.len() == 0 { return }
     if std.os.target() is .MacOs {
         try {
@@ -319,15 +326,13 @@ priv fn write_stdio_no_sigpipe(output: StdioOutput, bytes: [u8]) fails { std.sys
             std.os.Errno { code } => fail std.sys.io_of(code, stdio_output_label(output)),
         }
         defer darwin_stdio_nosigpipe_exit(output, DARWIN_F_SETNOSIGPIPE)
-        let written: u64 = 0
         write_stdio(output, bytes, mut written)?
         return
     }
     if std.os.target() is .Linux {
-        linux_write_fd_no_sigpipe(stdio_output_fd(output), stdio_output_label(output), bytes)?
+        linux_write_fd_no_sigpipe(stdio_output_fd(output), stdio_output_label(output), bytes, mut written)?
         return
     }
-    let written: u64 = 0
     write_stdio(output, bytes, mut written)?
 }
 
@@ -406,10 +411,15 @@ pub layer std.sys.SystemStdio: std.sys.Stdio {
         }
     }
     fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
-        write_stdio_no_sigpipe(.Stdout, bytes)?
+        let written: u64 = 0
+        write_stdio_no_sigpipe(.Stdout, bytes, mut written)?
+    }
+    fn write_out_no_sigpipe_progress(bytes: [u8], mut written: u64) fails { std.sys.IoError } {
+        write_stdio_no_sigpipe(.Stdout, bytes, mut written)?
     }
     fn write_err_bytes_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
-        write_stdio_no_sigpipe(.Stderr, bytes)?
+        let written: u64 = 0
+        write_stdio_no_sigpipe(.Stderr, bytes, mut written)?
     }
 }
 
@@ -768,7 +778,7 @@ priv fn tty_sigpipe_pending() -> bool fails { std.os.Errno } {
 /// Writes `bytes` to `fd` on Linux while blocking `SIGPIPE` on only the calling thread via
 /// `pthread_sigmask` and draining any broken-pipe signal via zero-timeout `sigtimedwait` before
 /// unblocking (Blood leaves `SIGPIPE` at `SIG_DFL` at startup). Any failure names `label`.
-priv fn linux_write_fd_no_sigpipe(fd: i32, label: str, bytes: [u8]) fails { std.sys.IoError } {
+priv fn linux_write_fd_no_sigpipe(fd: i32, label: str, bytes: [u8], mut written: u64) fails { std.sys.IoError } requires written == 0 {
     if bytes.len == 0u64 { return }
     if !(std.os.target() is .Linux) {
         fail std.sys.io_of(std.os.ENOSYS, label)
@@ -793,7 +803,7 @@ priv fn linux_write_fd_no_sigpipe(fd: i32, label: str, bytes: [u8]) fails { std.
         false
     }
     let res: Result<(), std.sys.IoError> = try {
-        provide { std.os.Libc } { std.os.write_raw_all(fd, bytes)? }
+        write_posix_all(fd, bytes, mut written)?
         .Ok(())
     } catch {
         std.os.Errno { code } => .Err(std.sys.io_of(code, label)),

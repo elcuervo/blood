@@ -72,9 +72,9 @@ mutable local state, and `std.mem.Arena`.
 
 ## Broken pipes and stderr
 
-`mcp.stdio.Runner` writes outbound frames through `std.sys.Stdio.write_out_no_sigpipe`, so a closed
+`mcp.stdio.Runner` writes outbound frames through `std.sys.Stdio.write_out_no_sigpipe_progress`, so a closed
 stdout pipe yields `StopReason.BrokenPipe` instead of terminating the process with `SIGPIPE` on
-POSIX. Callers do not need `std.sys.Process` or `ignore_sigpipe()`. `Runner` never writes to
+POSIX. On short writes, SystemStdio records the accepted prefix so retries resume at the unwritten byte. Callers do not need `std.sys.Process` or `ignore_sigpipe()`. `Runner` never writes to
 stderr.
 
 ## Minimal stdio example

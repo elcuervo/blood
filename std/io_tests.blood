@@ -1297,6 +1297,37 @@ test "std.io.StdoutWriter accounts for bytes in a full nonblocking stdout pipe" 
     }
 }
 
+priv fn check_no_sigpipe_stdout_progress() -> bool needs { std.os.Libc, std.r#test.TrapChild, std.sys.Stdio } fails { std.os.Errno } {
+    let ends = new_io_pipe()?
+    let reader = std.os.from_raw(ends.read)
+    defer std.os.close_quiet(move reader)
+    defer std.sys.close_raw(ends.write)
+    let _ = std.r#test.TrapChild.dup2(ends.write, 1)?
+    std.os.fcntl_nonblocking(1, true)?
+
+    let size: u64 = 2_097_152
+    let bytes = std.bytes.Bytes.new()
+    bytes.resize(size, 'x')
+    let written: u64 = 0
+    let result = try std.sys.Stdio.write_out_no_sigpipe_progress(bytes.view_of(), mut written)
+    let sent = std.os.bytes_readable(reader)?
+    result is .Err(e) && e.kind is .WouldBlock && e.path == "<stdout>"
+        && sent > 0 && sent < size && written == sent
+}
+
+test "SIGPIPE-safe stdout reports the actual prefix of a nonblocking pipe write" {
+    if std.os.target() is .Windows | .Wasm { return }
+    provide { std.r#test.TrapChild } {
+        let status = std.r#test.run_child() {
+            let ok = provide { std.os.Libc, std.r#test.TrapChild, std.sys.SystemStdio } {
+                check_no_sigpipe_stdout_progress() ?? false
+            }
+            if !ok { provide { std.sys.ProcSys } { std.sys.ProcSys._exit(1) } }
+        }?
+        assert status == 0
+    }
+}
+
 test "std.io.StdoutWriter retains the entire buffer when a flush writes nothing" {
     let w = std.io.StdoutWriter.with_capacity(8)
     provide { std.sys.Stdio.Full } {

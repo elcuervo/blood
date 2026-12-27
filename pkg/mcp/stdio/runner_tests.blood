@@ -229,14 +229,18 @@ priv enum ProbeOutcome {
     BrokenPipe
     IoFailure
     FailSecondId
+    PartialSecondId
+    PartialAny
+    BeforeNewline
+    NoProgress
 }
 
-/// Fails unprotected `write_out` calls so tests verify `Runner` uses `write_out_no_sigpipe`.
+/// Fails unprotected `write_out` calls so tests verify `Runner` uses `write_out_no_sigpipe_progress`.
 priv layer Stdio.NoSigpipeProbe(outcome: ProbeOutcome): std.sys.Stdio needs { std.sys.Stdio } {
     fn write_out(_bytes: [u8]) fails { std.sys.IoError } {
         fail std.sys.io_of(std.os.EIO, "<unprotected>")
     }
-    fn write_out_no_sigpipe(bytes: [u8]) fails { std.sys.IoError } {
+    fn write_out_no_sigpipe_progress(bytes: [u8], mut written: u64) fails { std.sys.IoError } {
         match outcome {
             .Forward => std.sys.Stdio.write_out(bytes)?,
             .BrokenPipe => fail std.sys.io_of(std.os.EPIPE, "<stdout>"),
@@ -247,12 +251,28 @@ priv layer Stdio.NoSigpipeProbe(outcome: ProbeOutcome): std.sys.Stdio needs { st
                 }
                 std.sys.Stdio.write_out(bytes)?
             }
+            .PartialSecondId => {
+                if std.bytes.find(bytes, 0, bytes.len(), r#""id":2"#) < bytes.len() {
+                    std.sys.Stdio.write_out(bytes[0..7])?
+                    written = 7
+                    fail std.sys.io_of(std.os.EAGAIN, "<stdout>")
+                }
+                std.sys.Stdio.write_out(bytes)?
+            }
+            .PartialAny | .BeforeNewline => {
+                let n = if outcome is .PartialAny { std.num.min(bytes.len(), 7) } else { bytes.len() - 1 }
+                std.sys.Stdio.write_out(bytes[..n])?
+                written = n
+                if n < bytes.len() { fail std.sys.io_of(std.os.EAGAIN, "<stdout>") }
+            }
+            .NoProgress => { return }
         }
+        written = bytes.len()
     }
     ..
 }
 
-test "Runner writes via write_out_no_sigpipe and distinguishes BrokenPipe from I/O errors" {
+test "Runner writes via write_out_no_sigpipe_progress and distinguishes BrokenPipe from I/O errors" {
     provide { std.sys.Stdio.Capture } {
         provide { Stdio.NoSigpipeProbe(.Forward) } {
             let session = make_session(1024)?
@@ -392,5 +412,73 @@ test "Runner.flush retains frames on embedded newline without draining newer out
         assert (try runner.flush(mut session)) is .Err(Error { kind: .EmbeddedNewline, .. })
         assert std.sys.Stdio.Capture.stdout_bytes().is_empty()
         assert std.sys.Stdio.Capture.stderr_bytes().is_empty()
+    }
+}
+
+
+test "Runner.flush resumes a partially written frame without duplicate bytes" {
+    provide { std.sys.Stdio.Capture } {
+        let session = make_session(1024)?
+        assert session.feed(r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#) is .None
+        assert session.feed(r#"{"jsonrpc":"2.0","id":2,"method":"ping"}"#) is .None
+        let runner = Runner.new()
+        provide { Stdio.NoSigpipeProbe(.PartialSecondId) } {
+            assert (try runner.flush(mut session)) is .Err(Error { kind: .Io, .. })
+        }
+        assert runner.stop_reason() == .Running && runner.pending_out.len() == 1
+        assert session.feed(r#"{"jsonrpc":"2.0","id":3,"method":"ping"}"#) is .None
+        provide { Stdio.NoSigpipeProbe(.Forward) } { assert runner.flush(mut session)? }
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 3
+        for i in 0..3 {
+            let response = jsonrpc.parse_response(lines[i])?
+            assert response.id == jsonrpc.Id.int((i + 1).to_i64())
+        }
+        assert runner.pending_out.is_empty() && !session.has_outbound()
+    }
+}
+
+
+test "Runner.flush retries consecutive short writes and a remaining newline exactly once" {
+    let text = r#"{"result":"abcdefghijklmnopqrstuvwxyz"}"#
+    provide { std.sys.Stdio.Capture } {
+        let session = make_session(1024)?
+        let runner = Runner.new()
+        enqueue_frames(mut runner, [outbound_text(text)])?
+        provide { Stdio.NoSigpipeProbe(.PartialAny) } {
+            for offset in [7u64, 14] {
+                assert (try runner.flush(mut session)) is .Err(Error { kind: .Io, .. })
+                assert runner.write_pos == offset
+            }
+        }
+        provide { Stdio.NoSigpipeProbe(.BeforeNewline) } {
+            assert (try runner.flush(mut session)) is .Err(Error { kind: .Io, .. })
+            assert runner.write_pos == text.len()
+            assert std.sys.Stdio.Capture.stdout_text()? == text
+        }
+        provide { Stdio.NoSigpipeProbe(.Forward) } { assert runner.flush(mut session)? }
+        assert runner.write_pos == 0 && runner.pending_out.is_empty()
+        assert std.sys.Stdio.Capture.stdout_text()? == "$text\n"
+    }
+}
+
+test "Runner.flush fails a zero-progress success and clears a partial frame on BrokenPipe" {
+    provide { std.sys.Stdio.Capture } {
+        let session = make_session(1024)?
+        let runner = Runner.new()
+        enqueue_frames(mut runner, [outbound_text(r#"{"result":"abcdefghijklmnopqrstuvwxyz"}"#)])?
+        provide { Stdio.NoSigpipeProbe(.NoProgress) } {
+            assert (try runner.flush(mut session)) is .Err(Error { kind: .Io, .. })
+            assert runner.write_pos == 0
+        }
+        provide { Stdio.NoSigpipeProbe(.PartialAny) } {
+            assert (try runner.flush(mut session)) is .Err(Error { kind: .Io, .. })
+            assert runner.write_pos == 7
+        }
+        provide { Stdio.NoSigpipeProbe(.BrokenPipe) } { assert !runner.flush(mut session)? }
+        assert runner.stop_reason() == .BrokenPipe
+        assert runner.write_pos == 0 && runner.pending_out.is_empty()
+        assert !runner.flush(mut session)?
+        assert std.sys.Stdio.Capture.stdout_bytes().len() == 7
     }
 }

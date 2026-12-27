@@ -169,6 +169,19 @@ priv fn write_err_via_stdio(xs: [u8]) needs { std.sys.Stdio } fails { std.sys.Io
     std.sys.Stdio.write_err_bytes(xs)?
 }
 
+test "Stdio.write_out_no_sigpipe_progress default records only whole writes" {
+    provide { std.sys.Stdio.Capture } {
+        let written: u64 = 0
+        std.sys.Stdio.write_out_no_sigpipe_progress(b"abc", mut written)?
+        assert written == 3 && std.sys.Stdio.Capture.stdout_text()? == "abc"
+    }
+    provide { std.sys.Stdio.BrokenPipe } {
+        let written: u64 = 0
+        let result = try std.sys.Stdio.write_out_no_sigpipe_progress(b"abc", mut written)
+        assert result is .Err(std.sys.IoError { kind: .BrokenPipe, .. }) && written == 0
+    }
+}
+
 test "Stdio.write_err_bytes preserves raw non-UTF-8 and NUL bytes in Stdio.Capture and accepts empty write in SystemStdio" {
     provide { std.sys.Stdio.Capture } {
         let empty: [u8] = []

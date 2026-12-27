@@ -45,14 +45,15 @@ priv enum PendingState {
 
 /// Drives an `mcp.Session` over `std.sys.Stdio` using newline-delimited JSON-RPC.
 ///
-/// Never writes to stderr. Writes frames through `std.sys.Stdio.write_out_no_sigpipe` so a closed
-/// stdout pipe yields `StopReason.BrokenPipe` without terminating the process on `SIGPIPE`.
+/// Never writes to stderr. Writes frames through `std.sys.Stdio.write_out_no_sigpipe_progress`
+/// so a closed stdout pipe yields `StopReason.BrokenPipe` without terminating the process on `SIGPIPE`.
 pub struct Runner {
     priv framer: Option<mcp.LineFramer>
     priv read_buf: std.bytes.Bytes
     priv read_pos: u64
     priv line_buf: std.bytes.Bytes
     priv write_buf: std.bytes.Bytes
+    priv write_pos: u64
     // Frames enter only via enqueue_frames, which scans once for CR/LF and latches HasNewline.
     priv pending_out: std.VecDeque<mcp.Outbound>
     priv pending_state: PendingState
@@ -68,6 +69,7 @@ pub fn Runner.new(config: Config = Config {}) -> Runner {
         read_pos: 0,
         line_buf: std.bytes.Bytes.new(),
         write_buf: std.bytes.Bytes.new(),
+        write_pos: 0,
         pending_out: std.VecDeque.new<mcp.Outbound>(),
         pending_state: .Clean,
         stop: .Running,
@@ -91,9 +93,9 @@ pub fn Runner.stop_reason(r: Runner) -> StopReason {
 /// and the failing frame plus any later drained frames stay queued in FIFO order ahead of future
 /// `session` output.
 ///
-/// Because `std.sys.Stdio.write_out_no_sigpipe` reports only whole writes, a failed write keeps the
-/// failing frame intact rather than tracking a partial byte offset; retrying after a mid-frame
-/// failure replays that frame from byte 0.
+/// SystemStdio reports the accepted prefix even on a short write, so a retry sends only the
+/// unwritten suffix of that frame, including its terminating newline. Custom Stdio layers
+/// inheriting the whole-write default report progress only after a successful write.
 ///
 /// Returns `false`, releases pending frames, and records `StopReason.BrokenPipe` when stdout
 /// reports a broken pipe.
@@ -116,6 +118,7 @@ pub fn Runner.flush(
     if !write_frames(mut r)? {
         r.pending_out = std.VecDeque.new<mcp.Outbound>()
         r.pending_state = .Clean
+        r.write_pos = 0
         r.stop = .BrokenPipe
         return false
     }
@@ -264,15 +267,24 @@ priv fn write_frames(mut r: Runner) -> bool needs { std.sys.Stdio } fails { Erro
             r.write_buf.push_bytes(bytes)
             r.write_buf.push_byte('\n')
         }
-        std.sys.Stdio.write_out_no_sigpipe(r.write_buf.view_of()) catch {
-            std.sys.IoError { kind, path } => {
-                if kind is .BrokenPipe {
-                    return false
-                }
-                fail Error { kind: .Io, message: "${path}: ${kind.message()}" }
-            }
+        let remaining = r.write_buf.len() - r.write_pos
+        let written: u64 = 0
+        let result = try std.sys.Stdio.write_out_no_sigpipe_progress(r.write_buf.view_of()[r.write_pos..], mut written)
+        if written > remaining {
+            fail Error { kind: .Io, message: "<stdout>: invalid write progress" }
         }
-        let _ = r.pending_out.pop_front()
+        r.write_pos += written
+        if r.write_pos == r.write_buf.len() {
+            let _ = r.pending_out.pop_front()
+            r.write_pos = 0
+        }
+        if result is .Err(std.sys.IoError { kind, path }) {
+            if kind is .BrokenPipe { return false }
+            fail Error { kind: .Io, message: "${path}: ${kind.message()}" }
+        }
+        if written != remaining {
+            fail Error { kind: .Io, message: "<stdout>: successful write did not consume the whole suffix" }
+        }
     }
     true
 }
