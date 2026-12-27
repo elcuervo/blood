@@ -343,7 +343,7 @@ test "--case and --filter narrow a suite, and binary output diffs as hex" {
 
 test "all four suites register with exact case counts, unique ids and a removable corpus" {
     assert suite_names() == ["bdiff", "bfd", "bgrep", "bjq"]
-    let want: Vec<u64> = [92, 89, 49, 233]
+    let want: Vec<u64> = [92, 89, 49, 237]
     provide { TestHost } {
         for i in 0..SUITES.len() {
             let p: Prepared = prepare_suite(SUITES[i], .None, .None)?

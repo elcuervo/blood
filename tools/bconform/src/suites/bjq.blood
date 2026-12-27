@@ -1,5 +1,5 @@
-/// `bjq` against `jq`: 233 cases across the language core, definitions, regex and stdlib, in-place
-/// updates, grouped ordering, the CLI surface, fast-path self checks and adversarial jq 1.7.1 parity.
+/// `bjq` against `jq`: 237 cases across the language core, definitions, regex and stdlib, in-place
+/// updates, grouped ordering, the CLI surface, fast-path self checks and adversarial jq 1.8.2 parity.
 namespace bconform;
 
 /// Writes the `bjq` corpus into `dir`.
@@ -11,6 +11,8 @@ priv fn bjq_corpus(dir: str) needs { std.sys.Fs } fails { Fatal } {
         "obj.json", "{\"name\":\"kit\",\"age\":41,\"tags\":[\"a\",\"b\"],\"nums\":[3,1,2],\"nested\":{\"x\":{\"y\":[1,2]},\"z\":null},\"flag\":true}\n",
         "arr.json", "[3,1,2]\n",
         "strs.json", "[\"a,b\",\"c\\td\",\"e\\\\f\",\"<g>&\",\"h i\",\"é\",\"\",\"x\\ny\"]\n",
+        "nul-scalar.json", "\"a\\u0000b\"\n",
+        "nul-array.json", "[\"a\\u0000b\"]\n",
         "nums.json", "[-0.0,1.10,1e+308,0.5,-2]\n",
         "null.json", "null\n",
         "raw.txt", "one\ntwo\r\nthree",
@@ -112,6 +114,10 @@ pub fn bjq_cases(tmp: str) -> Vec<DiffCase> {
         jq_case("try optional", "arr.json", ["(.[0] | .a)?"]),
         jq_case("string interpolation", "obj.json", ["\"name=\\(.name) age=\\(.age)\""]),
         jq_case("csv", "strs.json", ["@csv"]),
+        jq_case("NUL csv raw", "nul-array.json", ["-r", "@csv"]),
+        jq_case("NUL html raw", "nul-scalar.json", ["-r", "@html"]),
+        jq_case("NUL csv raw-output0", "nul-array.json", ["--raw-output0", "@csv"]),
+        jq_case("NUL html raw-output0", "nul-scalar.json", ["--raw-output0", "@html"]),
         jq_case("tsv", "strs.json", ["@tsv"]),
         jq_case("uri", "strs.json", ["@uri"]),
         jq_case("base64", "strs.json", ["@base64"]),

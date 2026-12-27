@@ -3,7 +3,7 @@
 `bconform` is a Blood program (`bconform.main`, in this package) that runs existing binaries; it does not build the tools it checks or install anything. It unifies three conformance layers under one runner and JSON report format:
 
 - **Process behavior** (`--suite process`, default): broken-pipe, signal, input-mode, `/dev/full`, closed-stdout, and locale cases declared in `tools/bconform/manifests/*.json`, recording exit codes, signals, SHA-256 digests, wall time, and peak RSS (from `wait4`'s resource usage).
-- **Differential suites** (`--diff` or `--suite diff`): deterministic hostile-corpus byte-for-byte differential oracles comparing `bgrep` vs `rg` (49 cases), `bfd` vs `fd` (89 cases), `bjq` vs `jq` (233 cases, including fast-path vs general-evaluator self-checks), and `bdiff` vs GNU `diff` (92 cases).
+- **Differential suites** (`--diff` or `--suite diff`): deterministic hostile-corpus byte-for-byte differential oracles comparing `bgrep` vs `rg` (49 cases), `bfd` vs `fd` (89 cases), `bjq` vs `jq` (237 cases, including fast-path vs general-evaluator self-checks), and `bdiff` vs GNU `diff` (92 cases).
 - **Universal CLI contract** (`--suite contract`): black-box checks requiring no external counterpart across all 24 `apps/*` binaries (or any binary via `--tool PATH`): `--help`/`--version` cleanliness (normal, poisoned config env, and `/dev/full`), unknown long/short flags, raw non-UTF-8 flags without `U+FFFD`, `--` option termination, and `--completions bash` validity or explicit exit-2 refusal.
 
 ```sh
