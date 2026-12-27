@@ -3473,6 +3473,24 @@ priv fn rt_default_fallback_id(d: blood.Def) -> u32 needs { std.test.Asserts } {
     0u32
 }
 
+test "TypeMismatch on multiline ?? comparison fallback hints precedence" {
+    for src in [
+        "fn f(t: str, n: str, j: u64) -> bool {\n    t.find_from(n, 0) ??\n        t.len() == j\n}\n",
+        "fn f(t: str, n: str, j: u64) -> bool {\r\n    t.find_from(n, 0) ??\r\n        t.len() == j\r\n}\r\n",
+    ] {
+        let (lo, hi) = rt_coalesce_span(src, "t.len() == j")
+        let f = blood.drive_core.Fault.rejected(blood.drive_core.Stage.Check, "app.f", [rt_u64_bool_mismatch(lo, hi)])
+        let ctx = Option.Some(DiagSpanContext.Text { path: "src/a.blood", source: src.clone() })
+        let tty = render_fault_with_context(f, ctx, RenderFormat.Tty)
+        assert tty.contains("binds looser than comparisons") && tty.contains("(a ?? b) == c")
+    }
+    let src = "fn f(t: str, n: str, j: u64) -> bool {\n    let _ = t.find_from(n, 0) ?? 0u64\n    t.len() == j\n}\n"
+    let (lo, hi) = rt_coalesce_span(src, "t.len() == j")
+    let f = blood.drive_core.Fault.rejected(blood.drive_core.Stage.Check, "app.f", [rt_u64_bool_mismatch(lo, hi)])
+    let ctx = Option.Some(DiagSpanContext.Text { path: "src/a.blood", source: src.clone() })
+    assert !render_fault_with_context(f, ctx, RenderFormat.Tty).contains("binds looser")
+}
+
 test "TypeMismatch on unparenthesized ?? comparison fallback hints precedence" {
     let u64_ty = blood.DiagArg.Ty {
         ty: blood.TyTree { types: blood.Types { nodes: [blood.TyNode.Int { signed: false, bits: 64 }] }, root: blood.Ordinal.of(0) },

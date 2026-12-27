@@ -769,7 +769,11 @@ priv fn coalesce_precedence_hint(d: blood.Diag, resolved: Option<ResolvedSpan>) 
     let (tlo, thi) = trim_trivia_bounds(res.source, lo, hi)
     if tlo >= thi { return "" }
     let k = tlo
-    while k > 0u64 && (res.source.byte(k - 1u64) == ' ' || res.source.byte(k - 1u64) == '\t') { k -= 1u64 }
+    while k > 0u64 {
+        let b = res.source.byte(k - 1u64)
+        if b != ' ' && b != '\t' && b != '\n' && b != '\r' { break }
+        k -= 1u64
+    }
     if k < 2u64 || res.source.byte(k - 1u64) != '?' || res.source.byte(k - 2u64) != '?' { return "" }
     if res.source.byte(tlo) == '(' && res.source.byte(thi - 1u64) == ')' {
         if strip_outer_parens(res.source[tlo..thi]).len < thi - tlo { return "" }
